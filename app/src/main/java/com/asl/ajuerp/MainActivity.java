@@ -1,14 +1,24 @@
 package com.asl.ajuerp;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.DownloadManager;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.SystemClock;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.webkit.JavascriptInterface;
 import android.provider.MediaStore;
 import android.text.TextUtils;
 import android.view.View;
@@ -29,6 +39,9 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
@@ -45,6 +58,8 @@ import java.util.Locale;
 public class MainActivity extends AppCompatActivity {
 
     private static final long EXIT_WINDOW_MS = 2000;
+    private static final String ALERT_CHANNEL = "alerts";
+    private static final long[] BUZZ = { 0, 250, 120, 250 };
 
     private WebView webView;
     private SwipeRefreshLayout swipe;
@@ -54,6 +69,12 @@ public class MainActivity extends AppCompatActivity {
     private String startUrl;
     private String failedUrl;
     private long lastBackPress;
+
+    /** For the page's alerts: in front only a buzz, behind other apps a notification. */
+    private volatile boolean inFront;
+    /** The page's server; only our own server may raise notifications. */
+    private volatile String pageHost;
+    private int alertId = 1;
 
     private ValueCallback<Uri[]> filePathCallback;
     private Uri cameraPhotoUri;
@@ -92,6 +113,7 @@ public class MainActivity extends AppCompatActivity {
         });
 
         setUpWebView();
+        setUpAlerts();
         setUpSwipe();
         setUpBackButton();
         findViewById(R.id.retry).setOnClickListener(v -> retry());
@@ -146,6 +168,7 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                pageHost = Uri.parse(url).getHost();
                 progress.setVisibility(View.VISIBLE);
             }
 
@@ -374,14 +397,83 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        inFront = true;
         webView.onResume();
     }
 
     @Override
     protected void onPause() {
+        inFront = false;
         CookieManager.getInstance().flush();   // keep the login after the app is closed
-        webView.onPause();
+        // webView.onPause() is left out on purpose: the restaurant screens keep checking for
+        // new tickets and ready food behind other apps, so the phone can still notify.
         super.onPause();
+    }
+
+    // ------------------------------------------------------------------ alerts
+
+    private void setUpAlerts() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel ch = new NotificationChannel(ALERT_CHANNEL, getString(R.string.channel_name), NotificationManager.IMPORTANCE_HIGH);
+            ch.setDescription(getString(R.string.channel_desc));
+            ch.enableVibration(true);
+            ch.setVibrationPattern(BUZZ);
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) nm.createNotificationChannel(ch);
+        }
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 41);
+        }
+        webView.addJavascriptInterface(new AlertBridge(), "AJUERPAndroid");
+    }
+
+    private boolean ourServer() {
+        String start = Uri.parse(startUrl).getHost();
+        return start != null && start.equalsIgnoreCase(pageHost);
+    }
+
+    private void buzz() {
+        Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+        if (v == null || !v.hasVibrator()) return;
+        if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createWaveform(BUZZ, -1));
+        else v.vibrate(BUZZ, -1);
+    }
+
+    @SuppressLint("MissingPermission")   // checked just before notify()
+    private void showAlert(String title, String text) {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            buzz();
+            return;
+        }
+        Intent open = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent tap = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        NotificationCompat.Builder b = new NotificationCompat.Builder(this, ALERT_CHANNEL)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setColor(ContextCompat.getColor(this, R.color.brand))
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setVibrate(BUZZ)
+                .setAutoCancel(true)
+                .setContentIntent(tap);
+        NotificationManagerCompat.from(this).notify(alertId++, b.build());
+    }
+
+    /** window.AJUERPAndroid in the page: Restaurant Pro calls notify() for a new ticket, ready food or a table call. */
+    public final class AlertBridge {
+        @JavascriptInterface
+        public void notify(String title, String text) {
+            if (!ourServer()) return;
+            String t = TextUtils.isEmpty(title) ? getString(R.string.app_name) : (title.length() > 80 ? title.substring(0, 80) : title);
+            String b = text == null ? "" : (text.length() > 400 ? text.substring(0, 400) : text);
+            runOnUiThread(() -> {
+                if (inFront) buzz();
+                else showAlert(t, b);
+            });
+        }
     }
 
     @Override
