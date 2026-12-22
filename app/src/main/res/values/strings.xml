@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- ===== Change these for another server / app, then rebuild the APK ===== -->
+    <string name="app_name">AJU ERP</string>
+    <!-- Where the app opens. Home ("/") goes to the login page when needed. -->
+    <string name="start_url" translatable="false">http://192.168.0.41:8081/aju-erp/</string>
+    <!-- Added to the browser User-Agent: the web app sees it is inside this APK -->
+    <string name="user_agent_suffix" translatable="false">AJUERPAndroid</string>
+    <!-- ======================================================================== -->
+
+    <string name="exit_hint">Press back again to exit %1$s</string>
+    <string name="error_title">Cannot reach the server</string>
+    <string name="error_message">Check the internet or office network connection, then try again.</string>
+    <string name="retry">Retry</string>
+    <string name="download_started">Downloading %1$s</string>
+    <string name="download_failed">Download failed</string>
+    <string name="choose_file">Choose file</string>
+</resources>

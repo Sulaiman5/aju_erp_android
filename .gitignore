@@ -1,0 +1,11 @@
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+# signing secrets never go to GitHub
+*.jks
+*.keystore
+keystore.properties
